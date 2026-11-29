@@ -1,0 +1,42 @@
+# 回來時從這裡開始（2026-11-30 凌晨整理）
+
+## 一直在背景跑的東西（筆電插電、不睡眠就好）
+
+| 工作 | 頻率 | 存在哪 |
+|---|---|---|
+| 台電即時發電資料 `collect.sh` | 每 5 分鐘 | `data/ray-mac/日期/*.json`（推上 GitHub） |
+| 隔天天氣預報 `extras.sh` | 每天 20:00 後一次 | `data/ray-mac/forecast/日期.json`（推上 GitHub） |
+| 台電歷史資料月底更新 `extras.sh` | 每小時檢查 | `history/taipower_units_起_迄.json`（太大，不推） |
+
+檢查有沒有在跑：
+
+```bash
+tail -3 ~/taipower-carbon-collector/logs/collect.log
+tail -3 ~/taipower-carbon-collector/logs/extras.log
+```
+
+## 已經完成
+
+1. `analysis/01_read_snapshot.py`：讀一筆快照（Python 練習）
+2. `analysis/02_carbon_curve.py`：2017–2022 每小時碳排強度、圖 1–3、年平均
+3. `analysis/03_baselines.py`：比較基準 B0/B1/B2 → 最好的平均誤差約 8.2 g/度；最乾淨 3 小時命中率約 75–80%，陰天約 60%
+4. `outputs/查證紀錄.md`：官方係數、時間電價時段、冬天較乾淨的原因
+5. `history/weather/weather_era5_2017_2022.csv`：4 個地點（台南光電、彰化光電、彰化外海、台北）每小時的氣溫、雲量、日照、100 m 風速，給模型訓練用
+6. `analysis/04_realtime_curve.py`：12 月即時資料的碳排程式，已寫好測過
+
+## 已經決定
+
+- 模型輸入改成「過去 1–2 天 + 隔天天氣 + 小時 + 星期幾」（比較基準顯示 7 天沒有比較好）
+- 訓練用 ERA5「事後觀測天氣」代替預報；12 月真實預測用真正的預報（寫進限制）
+
+## 回來時的下一步
+
+1. 看 12 月資料：
+
+   ```bash
+   cd ~/taipower-carbon-collector && .venv/bin/python analysis/04_realtime_curve.py
+   ```
+
+   會印出每天收到幾小時；有齊全的日子就會畫出 `outputs/fig4_realtime_daily_curve.png`（現在 vs 2021 冬季）。
+2. 第 7 項：PyTorch 模型（要先 `pip install torch codecarbon`）。
+3. 12/3 課堂和組員對進度；組長記得寫信問助教書面報告格式。
