@@ -118,14 +118,19 @@ fig.tight_layout(); fig.savefig("outputs/fig2_by_year_spring.png", dpi=200)
 
 # 圖 3：晴天 vs 陰天（用當天太陽能發電量當代理指標）—— 2021 年 4–9 月
 h = h21[h21.index.month.isin(range(4, 10))]
+#   注意：要「每個月各自」挑最晴與最陰的 20%。如果整段一起挑，晴天會全落在 7–9 月、
+#   陰天多在 4–6 月，比到的其實是季節差異（夏天熱、半夜冷氣用電多），不是晴陰差異。
 solar_day = h["solar_mwh"].resample("D").sum()
-sunny_days = solar_day[solar_day >= solar_day.quantile(0.8)].index
-cloudy_days = solar_day[solar_day <= solar_day.quantile(0.2)].index
+month = solar_day.index.month
+q80 = solar_day.groupby(month).transform(lambda x: x.quantile(0.8))
+q20 = solar_day.groupby(month).transform(lambda x: x.quantile(0.2))
+sunny_days = solar_day[solar_day >= q80].index
+cloudy_days = solar_day[solar_day <= q20].index
 sunny = daily_curve(h[h.index.normalize().isin(sunny_days)])
 cloudy = daily_curve(h[h.index.normalize().isin(cloudy_days)])
 fig, ax = plt.subplots(figsize=(8, 4.5))
-ax.plot(sunny.index, sunny.values, color=ORANGE, linewidth=2, label="太陽能最多的 20% 日子（≈晴天）")
-ax.plot(cloudy.index, cloudy.values, color=BLUE, linewidth=2, label="太陽能最少的 20% 日子（≈陰雨天）")
+ax.plot(sunny.index, sunny.values, color=ORANGE, linewidth=2, label="每月太陽能最多的 20% 日子（≈晴天）")
+ax.plot(cloudy.index, cloudy.values, color=BLUE, linewidth=2, label="每月太陽能最少的 20% 日子（≈陰雨天）")
 ax.legend(frameon=False, loc="lower left")
 style(ax, "晴天與陰天的碳排曲線（2021 年 4–9 月）")
 fig.tight_layout(); fig.savefig("outputs/fig3_sunny_cloudy_2021.png", dpi=200)
