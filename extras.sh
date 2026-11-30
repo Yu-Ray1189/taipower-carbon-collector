@@ -24,7 +24,7 @@ if [ "$(date '+%H')" -ge 20 ] && [ ! -e "$ffile" ]; then
     echo "$(now) 存天氣預報 $ffile" >> "$LOG"
     git add "$FDIR"
     git commit -q -m "forecast($NAME): $today"
-    git pull -q --rebase >> "$LOG" 2>&1 || git rebase --abort 2>/dev/null
+    git pull -q --rebase --autostash >> "$LOG" 2>&1 || git rebase --abort 2>/dev/null
     git push -q >> "$LOG" 2>&1 || echo "$(now) 推送失敗，下次再推" >> "$LOG"
   else
     rm -f "$tmp"

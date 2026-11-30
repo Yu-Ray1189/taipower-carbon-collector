@@ -42,5 +42,5 @@ echo "$(now) 存檔 $file" >> "$LOG"
 # 4. commit 並推到 GitHub（沒網路推不上也沒關係，下次會一起推）
 git add "$DIR"
 git commit -q -m "data($NAME): $ts"
-git pull -q --rebase >> "$LOG" 2>&1 || git rebase --abort 2>/dev/null
+git pull -q --rebase --autostash >> "$LOG" 2>&1 || git rebase --abort 2>/dev/null
 git push -q >> "$LOG" 2>&1 || echo "$(now) 推送失敗，下次再推" >> "$LOG"
