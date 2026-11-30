@@ -94,9 +94,11 @@ else:
     fig, ax = plt.subplots(figsize=(8, 4.5))
     h = hourly[pd.Index(hourly.index.date).isin(full_days)]
     for d, g in h.groupby(h.index.date):
-        ax.plot(g.index.hour, g["intensity"], color="#b7d3f6", linewidth=1)
-    mean = h.groupby(h.index.hour)["intensity"].mean()
-    ax.plot(mean.index, mean.values, color="#2a78d6", linewidth=2.5, label=f"2026 年 12 月（{len(full_days)} 天平均）")
+        g = g.set_index(g.index.hour)["intensity"].reindex(range(24))   # 缺的小時留空白，不要直接連線
+        ax.plot(g.index, g.values, color="#b7d3f6", linewidth=1)
+    mean = h.groupby(h.index.hour)["intensity"].mean().reindex(range(24))
+    span = f"{full_days.min():%m/%d}–{full_days.max():%m/%d}" if len(full_days) > 1 else f"{full_days.min():%m/%d}"
+    ax.plot(mean.index, mean.values, color="#2a78d6", linewidth=2.5, label=f"現在：{span}（{len(full_days)} 天平均）")
 
     old = pd.read_csv("outputs/hourly_intensity_2017_2022.csv", parse_dates=["datetime"], index_col="datetime")
     old = old[(old.index.year == 2021) & old.index.month.isin([12, 1, 2])]
