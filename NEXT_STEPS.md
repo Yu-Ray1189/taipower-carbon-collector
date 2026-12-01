@@ -23,6 +23,7 @@ tail -3 ~/taipower-carbon-collector/logs/extras.log
 4. `outputs/查證紀錄.md`：官方係數、時間電價時段、冬天較乾淨的原因
 5. `history/weather/weather_era5_2017_2022.csv`：4 個地點（台南光電、彰化光電、彰化外海、台北）每小時的氣溫、雲量、日照、100 m 風速，給模型訓練用
 6. `analysis/04_realtime_curve.py`：12 月即時資料的碳排程式，已寫好測過
+7. `analysis/05_model.py`（12/1）：PyTorch MLP，測試期 MAE 7.30（B2 是 8.17）、陰天 MAE 6.54（B2 是 9.96）、最乾淨 3 小時命中率 0.81。對照組 B3（線性迴歸＋同樣天氣輸入）7.42 → 進步大多來自「加天氣」，神經網路只多一點。天氣用 ERA5 觀測值，比真實預報樂觀。訓練約 15 秒、CodeCarbon 估計 0.02 g CO2e
 
 ## 已經決定
 
@@ -38,5 +39,5 @@ tail -3 ~/taipower-carbon-collector/logs/extras.log
    ```
 
    會印出每天收到幾小時；有齊全的日子就會畫出 `outputs/fig4_realtime_daily_curve.png`（現在 vs 2021 冬季）。
-2. 第 7 項：PyTorch 模型（要先 `pip install torch codecarbon`）。
+2. 用 12 月真實資料＋真實天氣預報測模型（需要把即時資料欄位對上 Zenodo 的格式）。
 3. 12/3 課堂和組員對進度；組長記得寫信問助教書面報告格式。
