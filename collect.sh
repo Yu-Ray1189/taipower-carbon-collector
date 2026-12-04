@@ -14,7 +14,7 @@ LOG="logs/collect.log"
 now() { date '+%Y-%m-%d %H:%M:%S'; }
 
 # 1. 下載到暫存檔
-tmp=$(mktemp)
+tmp=$(mktemp) || { echo "$(now) 無法建立暫存檔：磁碟空間可能滿了" >> "$LOG"; exit 1; }
 if ! curl -sSfL --retry 2 --retry-delay 10 --max-time 30 -o "$tmp" "$URL" 2>>"$LOG"; then
   echo "$(now) 下載失敗（可能沒網路）" >> "$LOG"
   rm -f "$tmp"; exit 1

@@ -24,7 +24,9 @@ batt = sh("pmset -g batt")
 power = "插電" if "AC Power" in batt else "用電池"
 pct = batt.split("\t")[-1].split(";")[0] if "\t" in batt else "?"
 jobs = sh("launchctl list | grep tw.course")
+free_gb = __import__("shutil").disk_usage(os.path.expanduser("~")).free / 1e9
 print("【這台電腦】")
+print(f"  {OK if free_gb >= 5 else (WARN if free_gb >= 1 else BAD)} 磁碟剩餘空間：{free_gb:.1f} GB" + ("" if free_gb >= 1 else "  ← 快滿了！滿了就收不到資料"))
 print(f"  電源：{power}（{pct}）" + ("" if power == "插電" else f"  {WARN}用電池時閒置可能會睡著"))
 for job, label in [("taipower-collector", "每 5 分鐘收台電資料"), ("taipower-extras", "每小時：天氣預報／歷史資料")]:
     print(f"  {OK if job in jobs else BAD} 背景工作：{label}")
