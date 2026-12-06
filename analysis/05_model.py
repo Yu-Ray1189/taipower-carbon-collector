@@ -50,8 +50,16 @@ doy = 2 * np.pi * day.index.day_of_year / 365.25
 season = pd.DataFrame({"doy_sin": np.sin(doy), "doy_cos": np.cos(doy)}, index=day.index)
 
 X = pd.concat([lag1, lag2, weather_day, dow, season], axis=1)
+
+# 第二套輸入「全部用變化量」：昨天比前天變多少、明天天氣比今天變多少
+#   沒有任何「絕對水準」，模型就學不到「數字會回到 2017–2022 的老水準」這種習慣
+wd_change = weather_day - weather_day.shift(1).values
+X_change = pd.concat([
+    pd.DataFrame(lag1.values - lag2.values, index=day.index, columns=[f"d_lag_{h}" for h in range(24)]),
+    wd_change.add_prefix("d_"), dow, season,
+], axis=1)
 y = day
-ok = X.notna().all(axis=1) & y.notna().all(axis=1)
+ok = X.notna().all(axis=1) & X_change.notna().all(axis=1) & y.notna().all(axis=1)
 
 # 和 03 用同一批測試日：還要求「7 天前」也齊全（03 的 B1、B2 需要），這樣分數才能直接比
 for k in range(1, 8):
@@ -81,12 +89,20 @@ def make_model(n_in):
         nn.Linear(128, 24),
     )
 
-def train(fit_mask, val_mask=None, epochs=300, seed=0):
+# 兩種「要猜什麼」：
+#   直接猜：答案 = 明天的數字本身
+#   猜差值：答案 = 明天 − 昨天（同一小時）。預測時再加回昨天。
+#           好處：整體水準跟著昨天走，電網這幾年變乾淨了也不會被舊水準拖住
+yesterday = pd.DataFrame(lag1.values, index=y.index, columns=y.columns)
+
+def train(fit_mask, val_mask=None, epochs=300, seed=0, delta=False, X=X):
     torch.manual_seed(seed)
+    base = yesterday if delta else 0 * yesterday          # 猜差值時要加回的「昨天」；直接猜時是 0
+    target = y - base
     x_mean, x_std = X[fit_mask].mean(), X[fit_mask].std().replace(0, 1)
-    y_mean, y_std = y[fit_mask].values.mean(), y[fit_mask].values.std()
+    y_mean, y_std = target[fit_mask].values.mean(), target[fit_mask].values.std()
     norm_x = lambda m: to_tensor((X[m] - x_mean) / x_std)
-    xt, yt = norm_x(fit_mask), to_tensor((y[fit_mask] - y_mean) / y_std)
+    xt, yt = norm_x(fit_mask), to_tensor((target[fit_mask] - y_mean) / y_std)
 
     model = make_model(X.shape[1])
     opt = torch.optim.Adam(model.parameters(), lr=1e-3, weight_decay=1e-4)
@@ -101,7 +117,7 @@ def train(fit_mask, val_mask=None, epochs=300, seed=0):
         if val_mask is not None:
             model.eval()
             with torch.no_grad():
-                pv = model(norm_x(val_mask)).numpy() * y_std + y_mean
+                pv = model(norm_x(val_mask)).numpy() * y_std + y_mean + base[val_mask].values
             mae = np.abs(pv - y[val_mask].values).mean()
             if mae < best:
                 best, best_epoch, wait = mae, epoch, 0
@@ -113,22 +129,25 @@ def train(fit_mask, val_mask=None, epochs=300, seed=0):
     def predict(m):
         model.eval()
         with torch.no_grad():
-            return pd.DataFrame(model(norm_x(m)).numpy() * y_std + y_mean, index=y.index[m], columns=y.columns)
-    state = {"weights": model.state_dict(), "x_mean": x_mean, "x_std": x_std, "y_mean": y_mean, "y_std": y_std}
+            return pd.DataFrame(model(norm_x(m)).numpy() * y_std + y_mean + base[m].values, index=y.index[m], columns=y.columns)
+    state = {"weights": model.state_dict(), "x_mean": x_mean, "x_std": x_std, "y_mean": y_mean, "y_std": y_std, "delta": delta}
     return predict, best_epoch, best, state
 
 SEEDS = [0, 1, 2, 3, 4]   # 訓練 5 個模型取平均，結果比較穩定
 tracker = OfflineEmissionsTracker(country_iso_code="TWN", log_level="error", save_to_file=False)
 tracker.start()
 
-preds, states = [], []
-for s in SEEDS:
-    _, n_epochs, val_mae, _ = train(train_m, val_m, seed=s)                 # 第一次：找最好的輪數
-    predict, _, _, state = train(full_m, None, epochs=n_epochs, seed=s)     # 第二次：用 2017–2020 重訓那麼多輪
-    preds.append(predict(test_m))
-    states.append(state)
-    print(f"  模型 {s}：訓練 {n_epochs} 輪，2020 驗證 MAE {val_mae:.2f}")
-pred = sum(preds) / len(preds)
+pred, states = {}, {}
+MODES = [("直接猜", False, X), ("猜差值", True, X), ("全變化量", True, X_change)]
+for mode, delta, Xm in MODES:
+    preds, states[mode] = [], []
+    for s in SEEDS:
+        _, n_epochs, val_mae, _ = train(train_m, val_m, seed=s, delta=delta, X=Xm)              # 第一次：找最好的輪數
+        predict, _, _, state = train(full_m, None, epochs=n_epochs, seed=s, delta=delta, X=Xm)  # 第二次：用 2017–2020 重訓
+        preds.append(predict(test_m))
+        states[mode].append(state)
+        print(f"  [{mode}] 模型 {s}：訓練 {n_epochs} 輪，2020 驗證 MAE {val_mae:.2f}")
+    pred[mode] = sum(preds) / len(preds)
 
 kg = tracker.stop()
 print(f"訓練耗電產生的碳排（CodeCarbon 估計）：約 {kg * 1000:.2f} g CO2e")
@@ -161,7 +180,9 @@ def score(name, p):
 
 mine = pd.DataFrame([
     score("B3 線性迴歸（和 AI 同樣輸入，含天氣）", pred_lin),
-    score("AI：MLP（昨天、前天、天氣、星期、季節）", pred),
+    score("AI：MLP 直接猜（昨天、前天、天氣、星期、季節）", pred["直接猜"]),
+    score("AI：MLP 猜和昨天的差（同樣輸入）", pred["猜差值"]),
+    score("AI：MLP 猜和昨天的差（輸入全用變化量）", pred["全變化量"]),
 ]).set_index("方法")
 
 base = pd.read_csv("outputs/baseline_results.csv", index_col="方法")
@@ -170,10 +191,11 @@ pd.set_option("display.width", 200)
 print(f"\n測試期：{actual.index.min().date()} ～ {actual.index.max().date()}，共 {len(actual)} 天（03 是 528 天）")
 print(result)
 result.to_csv("outputs/model_results.csv")
-pred.to_csv("outputs/model_predictions_test.csv")
+pred["猜差值"].to_csv("outputs/model_predictions_test.csv")
 
 # 存下訓練好的模型，給 06（12 月真實預測）直接拿來用，不用重訓
 import os
 os.makedirs("models", exist_ok=True)
-torch.save({"columns": list(X.columns), "mlp": states, "ridge": lin}, "models/model_bundle.pt")
+torch.save({"columns": list(X.columns), "change_columns": list(X_change.columns), "mlp": states, "ridge": lin},
+           "models/model_bundle.pt")
 print("模型已存到 models/model_bundle.pt")

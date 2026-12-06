@@ -30,7 +30,9 @@ day_filled = day_raw.interpolate(axis=1, limit_direction="both")
 # 第 2 段：讀前一晚存的天氣預報，整理成和訓練時一樣的 96 個天氣數字
 #   預報檔裡 4 個地點的順序：台南光電、彰化光電、彰化外海、台北（和歷史天氣相同）
 # ---------------------------------------------------------------
-def forecast_for(target):
+def forecast_for(target, day_wanted=None):
+    # 讀「target 前一晚」存的預報檔，取出 day_wanted 那天（預設就是 target）的 24 小時
+    day_wanted = target if day_wanted is None else day_wanted
     saved_on = (target - pd.Timedelta(days=1)).strftime("%Y-%m-%d")
     files = glob.glob(f"data/*/forecast/{saved_on}.json")
     if not files:
@@ -41,7 +43,7 @@ def forecast_for(target):
     for site in loc:
         t = pd.DataFrame(site["hourly"])
         t["time"] = pd.to_datetime(t["time"])
-        frames.append(t[t["time"].dt.normalize() == target].reset_index(drop=True))
+        frames.append(t[t["time"].dt.normalize() == day_wanted].reset_index(drop=True))
     tainan, changhua, offshore, taipei = frames
     if len(tainan) != 24:
         return None
@@ -59,7 +61,7 @@ def forecast_for(target):
 bundle = torch.load("models/model_bundle.pt", weights_only=False)
 cols = bundle["columns"]
 
-rows, targets, skipped = [], [], []
+rows, rows_change, targets, skipped = [], [], [], []
 for d in day_raw.index:
     d1, d2 = d - pd.Timedelta(days=1), d - pd.Timedelta(days=2)
     why = []
@@ -77,7 +79,13 @@ for d in day_raw.index:
     x.update({f"dow_{k}": float(d.day_of_week == k) for k in range(7)})
     doy = 2 * np.pi * d.day_of_year / 365.25
     x.update({"doy_sin": np.sin(doy), "doy_cos": np.cos(doy)})
+    # 「全變化量」模型的輸入：昨天−前天、明天天氣−今天天氣（今天的天氣取同一個預報檔裡的今天）
+    wx_today = forecast_for(d, d1)
+    xc = {f"d_lag_{hr}": day_filled.loc[d1, hr] - day_filled.loc[d2, hr] for hr in range(24)}
+    xc.update({f"d_{k}": wx[k] - wx_today[k] for k in wx})
+    xc.update({k: v for k, v in x.items() if k.startswith(("dow_", "doy_"))})
     rows.append(x)
+    rows_change.append(xc)
     targets.append(d)
 
 for d, why in skipped:
@@ -85,11 +93,12 @@ for d, why in skipped:
 if not rows:
     raise SystemExit("還沒有可以測的日子。")
 X = pd.DataFrame(rows, index=targets)[cols]
+X_change = pd.DataFrame(rows_change, index=targets)[bundle["change_columns"]]
 actual = day_raw.loc[targets]
 print(f"可以測的日子：{len(targets)} 天（{', '.join(f'{d:%m/%d}' for d in targets)}）\n")
 
 # ---------------------------------------------------------------
-# 第 4 段：三種預測 —— 抄昨天（B0）、線性迴歸＋天氣（B3）、AI（MLP，5 個平均）
+# 第 4 段：四種預測 —— 抄昨天（B0）、線性迴歸＋天氣（B3）、AI 直接猜、AI 猜和昨天的差（各 5 個平均）
 # ---------------------------------------------------------------
 def make_model(n_in):   # 必須和 05 的結構一模一樣，才能載入權重
     return nn.Sequential(
@@ -98,19 +107,26 @@ def make_model(n_in):   # 必須和 05 的結構一模一樣，才能載入權�
         nn.Linear(128, 24),
     )
 
-mlp_preds = []
-for st in bundle["mlp"]:
-    m = make_model(len(cols))
-    m.load_state_dict(st["weights"])
-    m.eval()
-    xt = torch.tensor(((X - st["x_mean"]) / st["x_std"]).values, dtype=torch.float32)
-    with torch.no_grad():
-        mlp_preds.append(m(xt).numpy() * st["y_std"] + st["y_mean"])
+yesterday = X[[f"lag1_{hr}" for hr in range(24)]].values
+
+def mlp_predict(states, X=X):
+    out = []
+    for st in states:
+        m = make_model(X.shape[1])
+        m.load_state_dict(st["weights"])
+        m.eval()
+        xt = torch.tensor(((X - st["x_mean"]) / st["x_std"]).values, dtype=torch.float32)
+        with torch.no_grad():
+            p = m(xt).numpy() * st["y_std"] + st["y_mean"]
+        out.append(p + yesterday if st["delta"] else p)     # 猜差值的模型要加回昨天
+    return pd.DataFrame(np.mean(out, axis=0), index=targets, columns=range(24))
 
 pred = {
     "B0 抄昨天": pd.DataFrame(X[[f"lag1_{hr}" for hr in range(24)]].values, index=targets, columns=range(24)),
     "B3 線性迴歸＋天氣": pd.DataFrame(bundle["ridge"].predict(X), index=targets, columns=range(24)),
-    "AI：MLP": pd.DataFrame(np.mean(mlp_preds, axis=0), index=targets, columns=range(24)),
+    "AI 直接猜": mlp_predict(bundle["mlp"]["直接猜"]),
+    "AI 猜差值": mlp_predict(bundle["mlp"]["猜差值"]),
+    "AI 全變化量": mlp_predict(bundle["mlp"]["全變化量"], X_change),
 }
 
 # ---------------------------------------------------------------
@@ -143,7 +159,7 @@ for d in targets:
 # ---------------------------------------------------------------
 n = len(targets)
 fig, axes = plt.subplots(1, n, figsize=(4.2 * n, 3.6), sharey=True, squeeze=False)
-colors = {"B0 抄昨天": "#9a9a95", "B3 線性迴歸＋天氣": "#eb6834", "AI：MLP": "#2a78d6"}
+colors = {"B0 抄昨天": "#9a9a95", "B3 線性迴歸＋天氣": "#eb6834", "AI 直接猜": "#86b6ef", "AI 猜差值": "#1c5cab", "AI 全變化量": "#0d366b"}
 for ax, d in zip(axes[0], targets):
     ax.plot(range(24), actual.loc[d], color="#222", linewidth=2.5, label="實際")
     for name, p in pred.items():
