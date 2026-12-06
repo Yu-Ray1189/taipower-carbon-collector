@@ -1,0 +1,161 @@
+# 用「12 月真實資料＋前一晚存下的真實天氣預報」測試 05 訓練好的模型。
+# 這才是真正的使用情境：前一天晚上，只用當時拿得到的資料，預測明天 24 小時。
+# 執行：cd ~/taipower-carbon-collector && .venv/bin/python analysis/04_realtime_curve.py && .venv/bin/python analysis/06_realtime_test.py
+# 需要：outputs/realtime_hourly_intensity.csv（04 產生）、models/model_bundle.pt（05 產生）、data/*/forecast/*.json
+# 產出：outputs/realtime_test_results.csv、outputs/fig5_realtime_test.png
+
+import glob
+import json
+import os
+import numpy as np
+import pandas as pd
+import torch
+from torch import nn
+import matplotlib.pyplot as plt
+
+plt.rcParams["font.family"] = ["Heiti TC", "Arial Unicode MS"]
+
+# ---------------------------------------------------------------
+# 第 1 段：12 月即時資料 → 一天一列、24 小時一欄
+#   拿來當「昨天、前天」的日子：≥20 小時就可以，缺的小時用前後小時補（內插）
+#   拿來「對答案」的日子：24 小時都要有
+# ---------------------------------------------------------------
+h = pd.read_csv("outputs/realtime_hourly_intensity.csv", index_col=0, parse_dates=True)
+h["g"] = h["intensity"] * 1000
+day_raw = h.pivot_table(index=h.index.normalize(), columns=h.index.hour, values="g").reindex(columns=range(24))
+n_hours = day_raw.notna().sum(axis=1)
+day_filled = day_raw.interpolate(axis=1, limit_direction="both")
+
+# ---------------------------------------------------------------
+# 第 2 段：讀前一晚存的天氣預報，整理成和訓練時一樣的 96 個天氣數字
+#   預報檔裡 4 個地點的順序：台南光電、彰化光電、彰化外海、台北（和歷史天氣相同）
+# ---------------------------------------------------------------
+def forecast_for(target):
+    saved_on = (target - pd.Timedelta(days=1)).strftime("%Y-%m-%d")
+    files = glob.glob(f"data/*/forecast/{saved_on}.json")
+    if not files:
+        return None
+    with open(files[0], encoding="utf-8") as f:
+        loc = json.load(f)
+    frames = []
+    for site in loc:
+        t = pd.DataFrame(site["hourly"])
+        t["time"] = pd.to_datetime(t["time"])
+        frames.append(t[t["time"].dt.normalize() == target].reset_index(drop=True))
+    tainan, changhua, offshore, taipei = frames
+    if len(tainan) != 24:
+        return None
+    feats = {}
+    for hr in range(24):
+        feats[f"sun_{hr}"] = (tainan.shortwave_radiation[hr] + changhua.shortwave_radiation[hr]) / 2
+        feats[f"cloud_{hr}"] = (tainan.cloud_cover[hr] + changhua.cloud_cover[hr]) / 2
+        feats[f"wind_{hr}"] = offshore.wind_speed_100m[hr]
+        feats[f"temp_{hr}"] = taipei.temperature_2m[hr]
+    return feats
+
+# ---------------------------------------------------------------
+# 第 3 段：找出可以測的日子，組出輸入（欄位順序要和訓練時完全一樣）
+# ---------------------------------------------------------------
+bundle = torch.load("models/model_bundle.pt", weights_only=False)
+cols = bundle["columns"]
+
+rows, targets, skipped = [], [], []
+for d in day_raw.index:
+    d1, d2 = d - pd.Timedelta(days=1), d - pd.Timedelta(days=2)
+    why = []
+    if n_hours.get(d, 0) < 24: why.append("當天不滿 24 小時")
+    if n_hours.get(d1, 0) < 20: why.append("昨天不足 20 小時")
+    if n_hours.get(d2, 0) < 20: why.append("前天不足 20 小時")
+    wx = forecast_for(d)
+    if wx is None: why.append("沒有前一晚的預報")
+    if why:
+        skipped.append((d.date(), "、".join(why)))
+        continue
+    x = {f"lag1_{hr}": day_filled.loc[d1, hr] for hr in range(24)}
+    x.update({f"lag2_{hr}": day_filled.loc[d2, hr] for hr in range(24)})
+    x.update(wx)
+    x.update({f"dow_{k}": float(d.day_of_week == k) for k in range(7)})
+    doy = 2 * np.pi * d.day_of_year / 365.25
+    x.update({"doy_sin": np.sin(doy), "doy_cos": np.cos(doy)})
+    rows.append(x)
+    targets.append(d)
+
+for d, why in skipped:
+    print(f"  略過 {d}：{why}")
+if not rows:
+    raise SystemExit("還沒有可以測的日子。")
+X = pd.DataFrame(rows, index=targets)[cols]
+actual = day_raw.loc[targets]
+print(f"可以測的日子：{len(targets)} 天（{', '.join(f'{d:%m/%d}' for d in targets)}）\n")
+
+# ---------------------------------------------------------------
+# 第 4 段：三種預測 —— 抄昨天（B0）、線性迴歸＋天氣（B3）、AI（MLP，5 個平均）
+# ---------------------------------------------------------------
+def make_model(n_in):   # 必須和 05 的結構一模一樣，才能載入權重
+    return nn.Sequential(
+        nn.Linear(n_in, 128), nn.ReLU(), nn.Dropout(0.1),
+        nn.Linear(128, 128), nn.ReLU(), nn.Dropout(0.1),
+        nn.Linear(128, 24),
+    )
+
+mlp_preds = []
+for st in bundle["mlp"]:
+    m = make_model(len(cols))
+    m.load_state_dict(st["weights"])
+    m.eval()
+    xt = torch.tensor(((X - st["x_mean"]) / st["x_std"]).values, dtype=torch.float32)
+    with torch.no_grad():
+        mlp_preds.append(m(xt).numpy() * st["y_std"] + st["y_mean"])
+
+pred = {
+    "B0 抄昨天": pd.DataFrame(X[[f"lag1_{hr}" for hr in range(24)]].values, index=targets, columns=range(24)),
+    "B3 線性迴歸＋天氣": pd.DataFrame(bundle["ridge"].predict(X), index=targets, columns=range(24)),
+    "AI：MLP": pd.DataFrame(np.mean(mlp_preds, axis=0), index=targets, columns=range(24)),
+}
+
+# ---------------------------------------------------------------
+# 第 5 段：評分
+#   MAE：平均每小時猜錯幾 g/度
+#   偏差：平均猜高（+）還是猜低（−）—— 用來看「2017–2022 訓練的模型，套到 2026 會不會整體偏掉」
+#   最乾淨 3 小時命中率
+# ---------------------------------------------------------------
+def top3(a, g):
+    return np.mean([len(set(a.loc[i].nsmallest(3).index) & set(g.loc[i].nsmallest(3).index)) / 3 for i in a.index])
+
+result = []
+for name, p in pred.items():
+    diff = p - actual
+    result.append({"方法": name, "MAE (g/度)": diff.abs().values.mean(), "偏差 (g/度)": diff.values.mean(),
+                   "最乾淨3小時命中率": top3(actual, p)})
+result = pd.DataFrame(result).set_index("方法").round(3)
+pd.set_option("display.width", 200)
+print(result)
+result.to_csv("outputs/realtime_test_results.csv")
+
+print("\n每天的情況（實際最乾淨 3 小時 vs 各方法挑的）：")
+for d in targets:
+    real = sorted(actual.loc[d].nsmallest(3).index)
+    picks = "；".join(f"{n.split()[0]} {sorted(p.loc[d].nsmallest(3).index)}" for n, p in pred.items())
+    print(f"  {d:%m/%d}：實際 {real}；{picks}")
+
+# ---------------------------------------------------------------
+# 第 6 段：畫圖 —— 每一天一小格：實際（黑）vs 各方法
+# ---------------------------------------------------------------
+n = len(targets)
+fig, axes = plt.subplots(1, n, figsize=(4.2 * n, 3.6), sharey=True, squeeze=False)
+colors = {"B0 抄昨天": "#9a9a95", "B3 線性迴歸＋天氣": "#eb6834", "AI：MLP": "#2a78d6"}
+for ax, d in zip(axes[0], targets):
+    ax.plot(range(24), actual.loc[d], color="#222", linewidth=2.5, label="實際")
+    for name, p in pred.items():
+        ax.plot(range(24), p.loc[d], color=colors[name], linewidth=1.6, label=name)
+    ax.set_title(f"{d:%m/%d}（{'一二三四五六日'[d.day_of_week]}）", loc="left", fontsize=12)
+    ax.set_xticks(range(0, 24, 6))
+    ax.grid(axis="y", color="#e5e5e2", linewidth=0.8)
+    for side in ["top", "right"]:
+        ax.spines[side].set_visible(False)
+axes[0][0].set_ylabel("碳排強度（g CO2e / 度）")
+axes[0][0].legend(frameon=False, fontsize=9, loc="lower left")
+fig.suptitle("12 月真實測試：前一晚用真實天氣預報預測隔天", x=0.01, ha="left", fontsize=13)
+fig.tight_layout()
+fig.savefig("outputs/fig5_realtime_test.png", dpi=200)
+print("\n圖已存到 outputs/fig5_realtime_test.png")

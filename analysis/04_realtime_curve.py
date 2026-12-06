@@ -30,7 +30,7 @@ FACTOR = {
 # ---------------------------------------------------------------
 snapshots = {}
 for path in sorted(glob.glob("data/*/20*/*.json")):
-    with open(path, encoding="utf-8") as f:
+    with open(path, encoding="utf-8-sig") as f:   # utf-8-sig：檔頭有沒有 BOM 都能讀
         snap = json.load(f)
     snapshots.setdefault(snap["DateTime"], snap)       # 已經有這個時間點就跳過
 print("不重複的快照數：", len(snapshots))

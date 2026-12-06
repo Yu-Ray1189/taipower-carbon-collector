@@ -114,17 +114,19 @@ def train(fit_mask, val_mask=None, epochs=300, seed=0):
         model.eval()
         with torch.no_grad():
             return pd.DataFrame(model(norm_x(m)).numpy() * y_std + y_mean, index=y.index[m], columns=y.columns)
-    return predict, best_epoch, best
+    state = {"weights": model.state_dict(), "x_mean": x_mean, "x_std": x_std, "y_mean": y_mean, "y_std": y_std}
+    return predict, best_epoch, best, state
 
 SEEDS = [0, 1, 2, 3, 4]   # 訓練 5 個模型取平均，結果比較穩定
 tracker = OfflineEmissionsTracker(country_iso_code="TWN", log_level="error", save_to_file=False)
 tracker.start()
 
-preds = []
+preds, states = [], []
 for s in SEEDS:
-    _, n_epochs, val_mae = train(train_m, val_m, seed=s)                 # 第一次：找最好的輪數
-    predict, _, _ = train(full_m, None, epochs=n_epochs, seed=s)         # 第二次：用 2017–2020 重訓那麼多輪
+    _, n_epochs, val_mae, _ = train(train_m, val_m, seed=s)                 # 第一次：找最好的輪數
+    predict, _, _, state = train(full_m, None, epochs=n_epochs, seed=s)     # 第二次：用 2017–2020 重訓那麼多輪
     preds.append(predict(test_m))
+    states.append(state)
     print(f"  模型 {s}：訓練 {n_epochs} 輪，2020 驗證 MAE {val_mae:.2f}")
 pred = sum(preds) / len(preds)
 
@@ -169,3 +171,9 @@ print(f"\n測試期：{actual.index.min().date()} ～ {actual.index.max().date()
 print(result)
 result.to_csv("outputs/model_results.csv")
 pred.to_csv("outputs/model_predictions_test.csv")
+
+# 存下訓練好的模型，給 06（12 月真實預測）直接拿來用，不用重訓
+import os
+os.makedirs("models", exist_ok=True)
+torch.save({"columns": list(X.columns), "mlp": states, "ridge": lin}, "models/model_bundle.pt")
+print("模型已存到 models/model_bundle.pt")
