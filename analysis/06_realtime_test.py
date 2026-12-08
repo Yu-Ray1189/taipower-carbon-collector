@@ -146,6 +146,7 @@ def mlp_predict(states, X=X):
 pred = {
     "B0 抄昨天": pd.DataFrame(X[[f"lag1_{hr}" for hr in range(24)]].values, index=targets, columns=range(24)),
     "B3 線性迴歸＋天氣": pd.DataFrame(bundle["ridge"].predict(X), index=targets, columns=range(24)),
+    "B3' 線性迴歸＋全變化量": pd.DataFrame(bundle["ridge_change"].predict(X_change), index=targets, columns=range(24)) + yesterday,
     "AI 直接猜": mlp_predict(bundle["mlp"]["直接猜"]),
     "AI 猜差值": mlp_predict(bundle["mlp"]["猜差值"]),
     "AI 全變化量": mlp_predict(bundle["mlp"]["全變化量"], X_change),
@@ -189,7 +190,7 @@ for d in targets:
 # ---------------------------------------------------------------
 n = len(targets)
 fig, axes = plt.subplots(1, n, figsize=(4.2 * n, 3.6), sharey=True, squeeze=False)
-colors = {"B0 抄昨天": "#9a9a95", "B3 線性迴歸＋天氣": "#eb6834", "AI 直接猜": "#86b6ef", "AI 猜差值": "#1c5cab", "AI 全變化量": "#0d366b"}
+colors = {"B0 抄昨天": "#9a9a95", "B3 線性迴歸＋天氣": "#eb6834", "B3' 線性迴歸＋全變化量": "#f2a37f", "AI 直接猜": "#86b6ef", "AI 猜差值": "#1c5cab", "AI 全變化量": "#0d366b"}
 for ax, d in zip(axes[0], targets):
     ax.plot(range(24), actual.loc[d], color="#222", linewidth=2.5, label="實際")
     for name, p in pred.items():

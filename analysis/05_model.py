@@ -168,6 +168,11 @@ from sklearn.linear_model import Ridge
 lin = Ridge(alpha=1.0).fit(X[full_m], y[full_m])
 pred_lin = pd.DataFrame(lin.predict(X[test_m]), index=actual.index, columns=y.columns)
 
+# 對照組 B3'：線性迴歸＋「全變化量」輸入（答案也是「明天 − 昨天」，最後加回昨天）
+#   用途：分辨 2026 年變準是來自「神經網路」還是來自「改成變化量的輸入」
+lin_change = Ridge(alpha=1.0).fit(X_change[full_m], (y - yesterday)[full_m])
+pred_lin_change = pd.DataFrame(lin_change.predict(X_change[test_m]), index=actual.index, columns=y.columns) + yesterday[test_m].values
+
 def score(name, p):
     err = (p - actual).abs()
     return {
@@ -180,6 +185,7 @@ def score(name, p):
 
 mine = pd.DataFrame([
     score("B3 線性迴歸（和 AI 同樣輸入，含天氣）", pred_lin),
+    score("B3' 線性迴歸（輸入全用變化量，猜和昨天的差）", pred_lin_change),
     score("AI：MLP 直接猜（昨天、前天、天氣、星期、季節）", pred["直接猜"]),
     score("AI：MLP 猜和昨天的差（同樣輸入）", pred["猜差值"]),
     score("AI：MLP 猜和昨天的差（輸入全用變化量）", pred["全變化量"]),
@@ -196,6 +202,6 @@ pred["猜差值"].to_csv("outputs/model_predictions_test.csv")
 # 存下訓練好的模型，給 06（12 月真實預測）直接拿來用，不用重訓
 import os
 os.makedirs("models", exist_ok=True)
-torch.save({"columns": list(X.columns), "change_columns": list(X_change.columns), "mlp": states, "ridge": lin},
+torch.save({"columns": list(X.columns), "change_columns": list(X_change.columns), "mlp": states, "ridge": lin, "ridge_change": lin_change},
            "models/model_bundle.pt")
 print("模型已存到 models/model_bundle.pt")
