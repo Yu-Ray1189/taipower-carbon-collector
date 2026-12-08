@@ -26,6 +26,23 @@ day_raw = h.pivot_table(index=h.index.normalize(), columns=h.index.hour, values=
 n_hours = day_raw.notna().sum(axis=1)
 day_filled = day_raw.interpolate(axis=1, limit_direction="both")
 
+# 缺很多小時的日子（例如 12/4 磁碟滿，缺了 8–12、14–15 點），直接內插會把中午的低谷抹平。
+# 改用「前一天同一小時的形狀」來補，再用當天缺口兩側的真實數字校正高低：
+#   補的值 = 前一天同小時 + 差距；差距 = 當天−前一天，在缺口兩側的真實小時之間線性內插
+# 只用前一天（預測當晚拿得到的資料），不會偷看到未來。補過的日子會標記，結果另外列出。
+MIN_HOURS_TO_PATCH = 12
+n_lag = n_hours.copy()   # 當「昨天、前天」時看這個；補過的日子算齊全，但仍不能拿來對答案
+patched_days = []
+for d in day_raw.index:
+    prev = d - pd.Timedelta(days=1)
+    if 20 <= n_hours.get(d, 0) or n_hours.get(d, 0) < MIN_HOURS_TO_PATCH or n_hours.get(prev, 0) < 24:
+        continue
+    gap = (day_raw.loc[d] - day_raw.loc[prev]).interpolate(limit_direction="both")
+    day_filled.loc[d] = day_raw.loc[d].fillna(day_raw.loc[prev] + gap)
+    n_lag[d] = 24
+    patched_days.append(d)
+    print(f"  補資料：{d:%m/%d} 只有 {int(day_raw.loc[d].notna().sum())} 小時，缺的用前一天的形狀補上")
+
 # ---------------------------------------------------------------
 # 第 2 段：讀前一晚存的天氣預報，整理成和訓練時一樣的 96 個天氣數字
 #   預報檔裡 4 個地點的順序：台南光電、彰化光電、彰化外海、台北（和歷史天氣相同）
@@ -61,13 +78,13 @@ def forecast_for(target, day_wanted=None):
 bundle = torch.load("models/model_bundle.pt", weights_only=False)
 cols = bundle["columns"]
 
-rows, rows_change, targets, skipped = [], [], [], []
+rows, rows_change, targets, skipped, used_patch = [], [], [], [], []
 for d in day_raw.index:
     d1, d2 = d - pd.Timedelta(days=1), d - pd.Timedelta(days=2)
     why = []
     if n_hours.get(d, 0) < 24: why.append("當天不滿 24 小時")
-    if n_hours.get(d1, 0) < 20: why.append("昨天不足 20 小時")
-    if n_hours.get(d2, 0) < 20: why.append("前天不足 20 小時")
+    if n_lag.get(d1, 0) < 20: why.append("昨天不足 20 小時")
+    if n_lag.get(d2, 0) < 20: why.append("前天不足 20 小時")
     wx = forecast_for(d)
     if wx is None: why.append("沒有前一晚的預報")
     if why:
@@ -87,6 +104,8 @@ for d in day_raw.index:
     rows.append(x)
     rows_change.append(xc)
     targets.append(d)
+    if d1 in patched_days or d2 in patched_days:
+        used_patch.append(d)
 
 for d, why in skipped:
     print(f"  略過 {d}：{why}")
@@ -95,7 +114,10 @@ if not rows:
 X = pd.DataFrame(rows, index=targets)[cols]
 X_change = pd.DataFrame(rows_change, index=targets)[bundle["change_columns"]]
 actual = day_raw.loc[targets]
-print(f"可以測的日子：{len(targets)} 天（{', '.join(f'{d:%m/%d}' for d in targets)}）\n")
+print(f"可以測的日子：{len(targets)} 天（{', '.join(f'{d:%m/%d}' + ('*' if d in used_patch else '') for d in targets)}）")
+if used_patch:
+    print("  * = 昨天或前天是補過的資料")
+print()
 
 # ---------------------------------------------------------------
 # 第 4 段：四種預測 —— 抄昨天（B0）、線性迴歸＋天氣（B3）、AI 直接猜、AI 猜和昨天的差（各 5 個平均）
@@ -138,15 +160,23 @@ pred = {
 def top3(a, g):
     return np.mean([len(set(a.loc[i].nsmallest(3).index) & set(g.loc[i].nsmallest(3).index)) / 3 for i in a.index])
 
-result = []
-for name, p in pred.items():
-    diff = p - actual
-    result.append({"方法": name, "MAE (g/度)": diff.abs().values.mean(), "偏差 (g/度)": diff.values.mean(),
-                   "最乾淨3小時命中率": top3(actual, p)})
-result = pd.DataFrame(result).set_index("方法").round(3)
+def score(days):
+    rows = []
+    for name, p in pred.items():
+        diff = p.loc[days] - actual.loc[days]
+        rows.append({"方法": name, "MAE (g/度)": diff.abs().values.mean(), "偏差 (g/度)": diff.values.mean(),
+                     "最乾淨3小時命中率": top3(actual.loc[days], p.loc[days])})
+    return pd.DataFrame(rows).set_index("方法").round(3)
+
 pd.set_option("display.width", 200)
+clean_days = [d for d in targets if d not in used_patch]
+result = score(targets)
+print(f"【全部 {len(targets)} 天】")
 print(result)
 result.to_csv("outputs/realtime_test_results.csv")
+if used_patch and clean_days:
+    print(f"\n【只算沒用到補過資料的 {len(clean_days)} 天】（對照用，確認補資料沒有扭曲結論）")
+    print(score(clean_days))
 
 print("\n每天的情況（實際最乾淨 3 小時 vs 各方法挑的）：")
 for d in targets:
@@ -164,7 +194,7 @@ for ax, d in zip(axes[0], targets):
     ax.plot(range(24), actual.loc[d], color="#222", linewidth=2.5, label="實際")
     for name, p in pred.items():
         ax.plot(range(24), p.loc[d], color=colors[name], linewidth=1.6, label=name)
-    ax.set_title(f"{d:%m/%d}（{'一二三四五六日'[d.day_of_week]}）", loc="left", fontsize=12)
+    ax.set_title(f"{d:%m/%d}（{'一二三四五六日'[d.day_of_week]}）" + ("*" if d in used_patch else ""), loc="left", fontsize=12)
     ax.set_xticks(range(0, 24, 6))
     ax.grid(axis="y", color="#e5e5e2", linewidth=0.8)
     for side in ["top", "right"]:
