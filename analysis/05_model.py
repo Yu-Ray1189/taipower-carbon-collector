@@ -50,6 +50,8 @@ doy = 2 * np.pi * day.index.day_of_year / 365.25
 season = pd.DataFrame({"doy_sin": np.sin(doy), "doy_cos": np.cos(doy)}, index=day.index)
 
 X = pd.concat([lag1, lag2, weather_day, dow, season], axis=1)
+# 對照用：完全一樣、只拿掉 96 個天氣數字（用來看「天氣」本身的效果）
+X_nw = pd.concat([lag1, lag2, dow, season], axis=1)
 
 # 第二套輸入「全部用變化量」：昨天比前天變多少、明天天氣比今天變多少
 #   沒有任何「絕對水準」，模型就學不到「數字會回到 2017–2022 的老水準」這種習慣
@@ -138,7 +140,7 @@ tracker = OfflineEmissionsTracker(country_iso_code="TWN", log_level="error", sav
 tracker.start()
 
 pred, states = {}, {}
-MODES = [("直接猜", False, X), ("猜差值", True, X), ("全變化量", True, X_change)]
+MODES = [("無天氣", False, X_nw), ("直接猜", False, X), ("猜差值", True, X), ("全變化量", True, X_change)]
 for mode, delta, Xm in MODES:
     preds, states[mode] = [], []
     for s in SEEDS:
@@ -166,6 +168,8 @@ def top3_hit(a, g):
 #   用途：分辨進步是來自「加了天氣」還是來自「用了神經網路」
 from sklearn.linear_model import Ridge
 lin = Ridge(alpha=1.0).fit(X[full_m], y[full_m])
+lin_nw = Ridge(alpha=1.0).fit(X_nw[full_m], y[full_m])   # 同樣輸入但不含天氣
+pred_lin_nw = pd.DataFrame(lin_nw.predict(X_nw[test_m]), index=y[test_m].index, columns=y.columns)
 pred_lin = pd.DataFrame(lin.predict(X[test_m]), index=actual.index, columns=y.columns)
 
 # 對照組 B3'：線性迴歸＋「全變化量」輸入（答案也是「明天 − 昨天」，最後加回昨天）
@@ -184,8 +188,10 @@ def score(name, p):
     }
 
 mine = pd.DataFrame([
+    score("B3⁰ 線性迴歸（和 AI 同樣輸入，不含天氣）", pred_lin_nw),
     score("B3 線性迴歸（和 AI 同樣輸入，含天氣）", pred_lin),
     score("B3' 線性迴歸（輸入全用變化量，猜和昨天的差）", pred_lin_change),
+    score("AI：MLP 不含天氣（昨天、前天、星期、季節）", pred["無天氣"]),
     score("AI：MLP 直接猜（昨天、前天、天氣、星期、季節）", pred["直接猜"]),
     score("AI：MLP 猜和昨天的差（同樣輸入）", pred["猜差值"]),
     score("AI：MLP 猜和昨天的差（輸入全用變化量）", pred["全變化量"]),
@@ -202,6 +208,6 @@ pred["猜差值"].to_csv("outputs/model_predictions_test.csv")
 # 存下訓練好的模型，給 06（12 月真實預測）直接拿來用，不用重訓
 import os
 os.makedirs("models", exist_ok=True)
-torch.save({"columns": list(X.columns), "change_columns": list(X_change.columns), "mlp": states, "ridge": lin, "ridge_change": lin_change},
+torch.save({"columns": list(X.columns), "change_columns": list(X_change.columns), "nw_columns": list(X_nw.columns), "ridge_noweather": lin_nw, "mlp": states, "ridge": lin, "ridge_change": lin_change},
            "models/model_bundle.pt")
 print("模型已存到 models/model_bundle.pt")

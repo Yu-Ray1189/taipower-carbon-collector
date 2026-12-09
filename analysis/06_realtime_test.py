@@ -113,6 +113,7 @@ if not rows:
     raise SystemExit("還沒有可以測的日子。")
 X = pd.DataFrame(rows, index=targets)[cols]
 X_change = pd.DataFrame(rows_change, index=targets)[bundle["change_columns"]]
+X_nw = X[bundle["nw_columns"]]   # 同樣輸入、拿掉天氣
 actual = day_raw.loc[targets]
 print(f"可以測的日子：{len(targets)} 天（{', '.join(f'{d:%m/%d}' + ('*' if d in used_patch else '') for d in targets)}）")
 if used_patch:
@@ -145,8 +146,10 @@ def mlp_predict(states, X=X):
 
 pred = {
     "B0 抄昨天": pd.DataFrame(X[[f"lag1_{hr}" for hr in range(24)]].values, index=targets, columns=range(24)),
+    "B3⁰ 線性迴歸（無天氣）": pd.DataFrame(bundle["ridge_noweather"].predict(X_nw), index=targets, columns=range(24)),
     "B3 線性迴歸＋天氣": pd.DataFrame(bundle["ridge"].predict(X), index=targets, columns=range(24)),
     "B3' 線性迴歸＋全變化量": pd.DataFrame(bundle["ridge_change"].predict(X_change), index=targets, columns=range(24)) + yesterday,
+    "AI 無天氣": mlp_predict(bundle["mlp"]["無天氣"], X_nw),
     "AI 直接猜": mlp_predict(bundle["mlp"]["直接猜"]),
     "AI 猜差值": mlp_predict(bundle["mlp"]["猜差值"]),
     "AI 全變化量": mlp_predict(bundle["mlp"]["全變化量"], X_change),
@@ -190,7 +193,7 @@ for d in targets:
 # ---------------------------------------------------------------
 n = len(targets)
 fig, axes = plt.subplots(1, n, figsize=(4.2 * n, 3.6), sharey=True, squeeze=False)
-colors = {"B0 抄昨天": "#9a9a95", "B3 線性迴歸＋天氣": "#eb6834", "B3' 線性迴歸＋全變化量": "#f2a37f", "AI 直接猜": "#86b6ef", "AI 猜差值": "#1c5cab", "AI 全變化量": "#0d366b"}
+colors = {"B0 抄昨天": "#9a9a95", "B3⁰ 線性迴歸（無天氣）": "#f6c2a8", "B3 線性迴歸＋天氣": "#eb6834", "B3' 線性迴歸＋全變化量": "#f2a37f", "AI 無天氣": "#c4dbf6", "AI 直接猜": "#86b6ef", "AI 猜差值": "#1c5cab", "AI 全變化量": "#0d366b"}
 for ax, d in zip(axes[0], targets):
     ax.plot(range(24), actual.loc[d], color="#222", linewidth=2.5, label="實際")
     for name, p in pred.items():
