@@ -79,6 +79,7 @@ hourly = pd.DataFrame({
     "snapshots": count[count >= 4],
 })
 hourly.to_csv("outputs/realtime_hourly_intensity.csv")
+mwh.to_csv("outputs/realtime_hourly_mix.csv")   # 每小時各燃料發電量，給 09 用
 
 # 每天收到幾個小時（缺的就是筆電睡著或沒網路的時段）
 coverage = hourly.groupby(hourly.index.date).size().rename("有資料的小時數")
