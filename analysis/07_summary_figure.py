@@ -13,7 +13,9 @@ plt.rcParams["font.family"] = ["Heiti TC", "Arial Unicode MS"]
 #   類別決定顏色：不用學習的簡單方法（灰）、線性迴歸（橘）、神經網路（藍）
 # ---------------------------------------------------------------
 old = pd.read_csv("outputs/model_results.csv", index_col=0)["MAE 全部 (g/度)"]
-dec = pd.read_csv("outputs/realtime_test_results.csv", index_col=0)["MAE (g/度)"]
+dec_all = pd.read_csv("outputs/realtime_test_results.csv", index_col=0)
+dec = dec_all["MAE (g/度)"]
+n_days = int(dec_all["測試天數"].iloc[0])
 
 # 原本的名字 → （圖上的短名字, 類別）
 OLD_NAMES = {
@@ -54,7 +56,7 @@ def tidy(series, names):
 fig, axes = plt.subplots(1, 2, figsize=(13, 5.6), gridspec_kw={"width_ratios": [10, 6]})
 panels = [
     (axes[0], tidy(old, OLD_NAMES), "① 2021–2022 年：528 天\n天氣用事後觀測"),
-    (axes[1], tidy(dec, DEC_NAMES), "② 2026 年 12 月實測：5 天\n天氣用前一晚的真實預報"),
+    (axes[1], tidy(dec, DEC_NAMES), f"② 2026 年 12 月實測：{n_days} 天\n天氣用前一晚的真實預報"),
 ]
 for ax, t, title in panels:
     y = range(len(t))
@@ -77,7 +79,8 @@ handles = [plt.Rectangle((0, 0), 1, 1, color=COLORS[k]) for k in COLORS]
 fig.legend(handles, LEGEND.values(), loc="upper right", ncol=3, frameon=False, fontsize=10.5)
 fig.suptitle("誰最會預測明天的碳排強度？", x=0.01, ha="left", fontsize=14)
 fig.text(0.01, 0.005, "兩場考試的天數與難度不同，左右兩邊的數字不能直接比大小；只比同一邊的排名。"
-         "　註：只有 5 天，右邊的差距還不能下定論。", fontsize=9, color="#666")
+         ""
+         f"　註：右邊只有 {n_days} 天，相差很小的方法不能分出高下。", fontsize=9, color="#666")
 fig.tight_layout(rect=(0, 0.03, 1, 0.93))
 fig.savefig("outputs/fig6_model_comparison.png", dpi=200)
 print("圖已存到 outputs/fig6_model_comparison.png")

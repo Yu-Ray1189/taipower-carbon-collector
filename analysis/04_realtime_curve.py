@@ -9,6 +9,10 @@ import pandas as pd
 import matplotlib.pyplot as plt
 
 os.makedirs("outputs", exist_ok=True)
+
+# 書面報告的資料截止日（含當天）。12/24 起筆電移動，資料斷斷續續，所以停在 12/23。
+# 收集程式之後多收的資料不會改變報告數字；想用新資料時，改這一行再重跑 04、06、07、08。
+LAST_DAY = "2026-12-23"
 plt.rcParams["font.family"] = ["PingFang TC", "Heiti TC", "Arial Unicode MS"]
 
 # ---------------------------------------------------------------
@@ -30,6 +34,8 @@ FACTOR = {
 # ---------------------------------------------------------------
 snapshots = {}
 for path in sorted(glob.glob("data/*/20*/*.json")):
+    if os.path.basename(os.path.dirname(path)) > LAST_DAY:   # 資料夾名稱就是日期
+        continue
     with open(path, encoding="utf-8-sig") as f:   # utf-8-sig：檔頭有沒有 BOM 都能讀
         snap = json.load(f)
     snapshots.setdefault(snap["DateTime"], snap)       # 已經有這個時間點就跳過
@@ -79,8 +85,9 @@ coverage = hourly.groupby(hourly.index.date).size().rename("有資料的小時�
 coverage.to_csv("outputs/realtime_coverage.csv")
 print(coverage.to_string())
 
-full_days = coverage[coverage >= 20].index
-print(f"資料齊全（≥20 小時）的天數：{len(full_days)}")
+# 每日曲線只用 12 月、24 小時都有資料的日子，每個小時的平均才是同一批日子算出來的
+full_days = [d for d in coverage.index if coverage[d] == 24 and d.month == 12]
+print(f"12 月 24 小時都齊全的天數：{len(full_days)}")
 if len(hourly):
     w = (hourly["emission_kg"].sum() / hourly["total_mwh"].sum()) / 1000
     print(f"目前所有小時的電量加權平均：{w:.3f} kg/度")
@@ -97,7 +104,7 @@ else:
         g = g.set_index(g.index.hour)["intensity"].reindex(range(24))   # 缺的小時留空白，不要直接連線
         ax.plot(g.index, g.values, color="#b7d3f6", linewidth=1)
     mean = h.groupby(h.index.hour)["intensity"].mean().reindex(range(24))
-    span = f"{full_days.min():%m/%d}–{full_days.max():%m/%d}" if len(full_days) > 1 else f"{full_days.min():%m/%d}"
+    span = f"{min(full_days):%m/%d}–{max(full_days):%m/%d}" if len(full_days) > 1 else f"{min(full_days):%m/%d}"
     ax.plot(mean.index, mean.values, color="#2a78d6", linewidth=2.5, label=f"現在：{span}（{len(full_days)} 天平均）")
 
     old = pd.read_csv("outputs/hourly_intensity_2017_2022.csv", parse_dates=["datetime"], index_col="datetime")

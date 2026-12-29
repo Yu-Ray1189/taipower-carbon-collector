@@ -177,7 +177,11 @@ clean_days = [d for d in targets if d not in used_patch]
 result = score(targets)
 print(f"【全部 {len(targets)} 天】")
 print(result)
+result.insert(0, "測試天數", len(targets))
 result.to_csv("outputs/realtime_test_results.csv")
+# 每天每個方法的平均誤差，給 08 比較方法之間的差距夠不夠穩
+daily_mae = pd.DataFrame({name: (p - actual).abs().mean(axis=1) for name, p in pred.items()})
+daily_mae.to_csv("outputs/realtime_test_daily_mae.csv", index_label="date")
 if used_patch and clean_days:
     print(f"\n【只算沒用到補過資料的 {len(clean_days)} 天】（對照用，確認補資料沒有扭曲結論）")
     print(score(clean_days))
@@ -192,9 +196,13 @@ for d in targets:
 # 第 6 段：畫圖 —— 每一天一小格：實際（黑）vs 各方法
 # ---------------------------------------------------------------
 n = len(targets)
-fig, axes = plt.subplots(1, n, figsize=(4.2 * n, 3.6), sharey=True, squeeze=False)
+ncol = 6
+nrow = int(np.ceil(n / ncol))
+fig, axes = plt.subplots(nrow, ncol, figsize=(3.2 * ncol, 2.9 * nrow), sharey=True, squeeze=False)
+for ax in axes.flat[n:]:
+    ax.axis("off")
 colors = {"B0 抄昨天": "#9a9a95", "B3⁰ 線性迴歸（無天氣）": "#f6c2a8", "B3 線性迴歸＋天氣": "#eb6834", "B3' 線性迴歸＋全變化量": "#f2a37f", "AI 無天氣": "#c4dbf6", "AI 直接猜": "#86b6ef", "AI 猜差值": "#1c5cab", "AI 全變化量": "#0d366b"}
-for ax, d in zip(axes[0], targets):
+for ax, d in zip(axes.flat, targets):
     ax.plot(range(24), actual.loc[d], color="#222", linewidth=2.5, label="實際")
     for name, p in pred.items():
         ax.plot(range(24), p.loc[d], color=colors[name], linewidth=1.6, label=name)
@@ -203,9 +211,11 @@ for ax, d in zip(axes[0], targets):
     ax.grid(axis="y", color="#e5e5e2", linewidth=0.8)
     for side in ["top", "right"]:
         ax.spines[side].set_visible(False)
-axes[0][0].set_ylabel("碳排強度（g CO2e / 度）")
-axes[0][0].legend(frameon=False, fontsize=9, loc="lower left")
+for row in axes:
+    row[0].set_ylabel("g CO2e / 度")
+handles, labels = axes[0][0].get_legend_handles_labels()
+fig.legend(handles, labels, loc="upper right", ncol=5, frameon=False, fontsize=10)
 fig.suptitle("12 月真實測試：前一晚用真實天氣預報預測隔天", x=0.01, ha="left", fontsize=13)
-fig.tight_layout()
+fig.tight_layout(rect=(0, 0, 1, 0.94))
 fig.savefig("outputs/fig5_realtime_test.png", dpi=200)
 print("\n圖已存到 outputs/fig5_realtime_test.png")
